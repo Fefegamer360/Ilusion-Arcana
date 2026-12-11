@@ -1,29 +1,24 @@
 
-name: Construir APK Android
+name: Build Ilusión Arcana APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
-
-permissions:
-  contents: read
+    branches:
+      - main
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Descomprimir proyecto
+      - name: Extraer proyecto
         run: |
-          test -f Contador-MTG-Android.zip
-          mkdir -p app
-          unzip -q Contador-MTG-Android.zip -d app
-          test -f app/package.json
-          test -f app/capacitor.config.json
-          test -d app/www
+          mkdir app
+          unzip Contador-MTG-Android.zip -d app
 
       - name: Configurar Node.js
         uses: actions/setup-node@v4
@@ -34,36 +29,238 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: 21
 
       - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
       - name: Instalar herramientas Android
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Configurar identidad de Ilusión Arcana
+        working-directory: app
+        run: |
+          python3 - <<'PY'
+          import json
+
+          with open("capacitor.config.json", "r", encoding="utf-8") as f:
+              config = json.load(f)
+
+          config["appId"] = "com.feli.ilusionarcana"
+          config["appName"] = "Ilusión Arcana"
+
+          with open("capacitor.config.json", "w", encoding="utf-8") as f:
+              json.dump(config, f, indent=2, ensure_ascii=False)
+
+          with open("package.json", "r", encoding="utf-8") as f:
+              package = json.load(f)
+
+          package["name"] = "ilusion-arcana"
+
+          with open("package.json", "w", encoding="utf-8") as f:
+              json.dump(package, f, indent=2, ensure_ascii=False)
+
+          html_path = "www/index.html"
+
+          with open(html_path, "r", encoding="utf-8") as f:
+              html = f.read()
+
+          import re
+          html = re.sub(
+              r"<title>.*?</title>",
+              "<title>Ilusión Arcana</title>",
+              html,
+              count=1,
+              flags=re.IGNORECASE | re.DOTALL
+          )
+
+          with open(html_path, "w", encoding="utf-8") as f:
+              f.write(html)
+          PY
 
       - name: Instalar dependencias
         working-directory: app
         run: npm install
 
-      - name: Generar proyecto Android
+      - name: Crear proyecto Android
         working-directory: app
         run: npx cap add android
 
-      - name: Sincronizar aplicación web
+      - name: Sincronizar Capacitor
         working-directory: app
         run: npx cap sync android
 
-      - name: Compilar APK debug
+      - name: Generar ícono de Ilusión Arcana
+        working-directory: app
+        run: |
+          python3 -m pip install --user Pillow
+
+          mkdir -p /tmp/icon-generator
+
+          cat > /tmp/icon-generator/generate.py <<'PY'
+          from PIL import Image, ImageDraw
+          import math
+          import os
+
+          output = "android/app/src/main/res"
+
+          # Fondo violeta oscuro
+          BG = (35, 18, 55, 255)
+          GOLD = (218, 177, 91, 255)
+          PURPLE = (74, 38, 105, 255)
+
+          # Cinco gemas: blanca, roja, verde, azul y negra
+          gems = [
+              (235, 235, 220, 255),
+              (210, 55, 55, 255),
+              (55, 155, 85, 255),
+              (55, 125, 225, 255),
+              (35, 35, 45, 255)
+          ]
+
+          def draw_card(draw, center, angle, gem):
+              w, h = 90, 150
+              cx, cy = center
+
+              card = Image.new("RGBA", (w + 24, h + 24), (0, 0, 0, 0))
+              d = ImageDraw.Draw(card)
+
+              d.rounded_rectangle(
+                  (8, 8, w + 16, h + 16),
+                  radius=9,
+                  fill=GOLD,
+                  outline=(245, 218, 155, 255),
+                  width=2
+              )
+
+              d.rounded_rectangle(
+                  (13, 13, w + 11, h + 11),
+                  radius=6,
+                  fill=PURPLE,
+                  outline=(30, 15, 45, 255),
+                  width=2
+              )
+
+              # Una única gema central por carta
+              gx = (w + 24) // 2
+              gy = (h + 24) // 2
+              r = 21
+
+              points = [
+                  (gx, gy-r),
+                  (gx+r, gy-5),
+                  (gx+r//2, gy+r),
+                  (gx-r//2, gy+r),
+                  (gx-r, gy-5)
+              ]
+
+              d.polygon(points, fill=gem, outline=(245, 225, 190, 255))
+              d.line(
+                  [(gx, gy-r), (gx, gy+5), (gx+r, gy-5)],
+                  fill=(255, 255, 255, 190),
+                  width=2
+              )
+
+              rotated = card.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+              x = int(cx - rotated.width / 2)
+              y = int(cy - rotated.height / 2)
+
+              return rotated, (x, y)
+
+          def make_icon(size, adaptive=False):
+              canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0) if adaptive else BG)
+
+              # Composición compacta para que las cartas no se corten
+              scale = size / 512
+              centers = [172, 214, 256, 298, 340]
+              angles = [-16, -8, 0, 8, 16]
+
+              for i in range(5):
+                  card, pos = draw_card(
+                      ImageDraw.Draw(canvas),
+                      (centers[i] * scale, 256 * scale),
+                      angles[i],
+                      gems[i]
+                  )
+                  card = card.resize(
+                      (max(1, round(card.width * scale)),
+                       max(1, round(card.height * scale))),
+                      Image.Resampling.LANCZOS
+                  )
+                  x = round(pos[0] * scale)
+                  y = round(pos[1] * scale)
+                  canvas.alpha_composite(card, (x, y))
+
+              return canvas
+
+          densities = {
+              "mdpi": 48,
+              "hdpi": 72,
+              "xhdpi": 96,
+              "xxhdpi": 144,
+              "xxxhdpi": 192
+          }
+
+          foreground_sizes = {
+              "mdpi": 108,
+              "hdpi": 162,
+              "xhdpi": 216,
+              "xxhdpi": 324,
+              "xxxhdpi": 432
+          }
+
+          for density, size in densities.items():
+              folder = os.path.join(output, f"mipmap-{density}")
+              os.makedirs(folder, exist_ok=True)
+              make_icon(size).save(os.path.join(folder, "ic_launcher.png"))
+              make_icon(size).save(os.path.join(folder, "ic_launcher_round.png"))
+
+          for density, size in foreground_sizes.items():
+              folder = os.path.join(output, f"mipmap-{density}")
+              os.makedirs(folder, exist_ok=True)
+              make_icon(size, adaptive=True).save(
+                  os.path.join(folder, "ic_launcher_foreground.png")
+              )
+
+          anydpi = os.path.join(output, "mipmap-anydpi-v26")
+          values = os.path.join(output, "values")
+          os.makedirs(anydpi, exist_ok=True)
+          os.makedirs(values, exist_ok=True)
+
+          with open(os.path.join(values, "ic_launcher_background.xml"), "w") as f:
+              f.write(
+                  '<resources><color name="ic_launcher_background">#231237</color></resources>'
+              )
+
+          adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          """
+
+          for name in ["ic_launcher.xml", "ic_launcher_round.xml"]:
+              with open(os.path.join(anydpi, name), "w") as f:
+                  f.write(adaptive_xml)
+
+          print("Íconos de Ilusión Arcana generados correctamente.")
+          PY
+
+          python3 /tmp/icon-generator/generate.py
+
+      - name: Compilar APK
         working-directory: app/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew --no-daemon assembleDebug
 
       - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
-          name: Ilusion-Arcana
+          name: Ilusion-Arcana-APK
           path: app/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
