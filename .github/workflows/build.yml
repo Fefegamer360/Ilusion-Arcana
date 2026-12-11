@@ -1,0 +1,69 @@
+
+name: Construir APK Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Descomprimir proyecto
+        run: |
+          test -f Contador-MTG-Android.zip
+          mkdir -p app
+          unzip -q Contador-MTG-Android.zip -d app
+          test -f app/package.json
+          test -f app/capacitor.config.json
+          test -d app/www
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar herramientas Android
+        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Instalar dependencias
+        working-directory: app
+        run: npm install
+
+      - name: Generar proyecto Android
+        working-directory: app
+        run: npx cap add android
+
+      - name: Sincronizar aplicación web
+        working-directory: app
+        run: npx cap sync android
+
+      - name: Compilar APK debug
+        working-directory: app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Publicar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ilusion-Arcana
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
